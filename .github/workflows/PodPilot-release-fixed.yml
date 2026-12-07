@@ -1,0 +1,264 @@
+name: PodPilot v1.0.1 - clean, unpack, build and release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: podpilot-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Rebuild PodPilot from the source ZIP
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+
+      # The ZIP must be in the repository root with this exact name.
+      - name: Clean repository root and unpack the exact source ZIP
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE_NAME="PodPilot-v1.0.1-source.zip"
+          SOURCE_ZIP="$GITHUB_WORKSPACE/$SOURCE_NAME"
+
+          if [[ ! -f "$SOURCE_ZIP" ]]; then
+            echo "::error::Missing $SOURCE_NAME in the repository root. No alternate filename or folder is searched."
+            exit 1
+          fi
+
+          echo "Source archive: $SOURCE_ZIP"
+          unzip -tq "$SOURCE_ZIP"
+
+          # Keep Git metadata, workflow files, the repository README and this exact ZIP.
+          # Remove every other top-level item before restoring the project from the ZIP.
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 \
+            ! -name ".git" \
+            ! -name ".github" \
+            ! -name "README.md" \
+            ! -name "$SOURCE_NAME" \
+            -exec rm -rf -- {} +
+
+          # Preserve the repository README; unpack every other file from the ZIP.
+          unzip -oq "$SOURCE_ZIP" -d "$GITHUB_WORKSPACE" -x "README.md"
+
+          test -f "$GITHUB_WORKSPACE/settings.gradle.kts" || {
+            echo "::error::settings.gradle.kts missing after unpacking the source ZIP."
+            exit 1
+          }
+          test -f "$GITHUB_WORKSPACE/app/build.gradle.kts" || {
+            echo "::error::app/build.gradle.kts missing after unpacking the source ZIP."
+            exit 1
+          }
+          test -f "$GITHUB_WORKSPACE/app/src/main/AndroidManifest.xml" || {
+            echo "::error::AndroidManifest.xml missing after unpacking the source ZIP."
+            exit 1
+          }
+          test -f "$GITHUB_WORKSPACE/app/src/main/java/app/podpilot/android/PodPilotService.kt" || {
+            echo "::error::PodPilotService.kt missing from the source ZIP."
+            exit 1
+          }
+          test -f "$GITHUB_WORKSPACE/gradle/wrapper/gradle-wrapper.properties" || {
+            echo "::error::Gradle wrapper properties missing from the source ZIP."
+            exit 1
+          }
+
+          echo "Project files restored from $SOURCE_NAME"
+          find . -maxdepth 2 -type f \
+            ! -path "./.git/*" ! -path "./.github/*" | sort | head -100
+          echo "project_dir=$GITHUB_WORKSPACE" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+          build-root-directory: ${{ steps.project.outputs.project_dir }}
+
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: "true"
+          log-accepted-android-sdk-licenses: "false"
+
+      # Install the exact SDK packages explicitly, rather than relying on
+      # packages-input parsing or whatever happens to be preinstalled.
+      - name: Install and verify Android SDK Platform 35 and Build Tools 35.0.0
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -d "$SDK_ROOT" ]]; then
+            echo "::error::Android SDK directory does not exist: $SDK_ROOT"
+            env | sort | grep -E 'ANDROID|JAVA_HOME' || true
+            exit 1
+          fi
+
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "::error::sdkmanager was not added to PATH by setup-android."
+            find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "Using SDK root: $SDK_ROOT"
+          echo "Using sdkmanager: $SDKMANAGER"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          test -s "$SDK_ROOT/platforms/android-35/android.jar" || {
+            echo "::error::Android SDK Platform 35 was not installed correctly (android.jar missing)."
+            exit 1
+          }
+          test -x "$SDK_ROOT/build-tools/35.0.0/aapt" || {
+            echo "::error::Android Build Tools 35.0.0 are incomplete (aapt missing)."
+            exit 1
+          }
+          test -x "$SDK_ROOT/build-tools/35.0.0/aapt2" || {
+            echo "::error::Android Build Tools 35.0.0 are incomplete (aapt2 missing)."
+            exit 1
+          }
+          test -x "$SDK_ROOT/platform-tools/adb" || {
+            echo "::error::Android Platform Tools are incomplete (adb missing)."
+            exit 1
+          }
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed
+
+      - name: Verify project version and Android configuration
+        working-directory: ${{ steps.project.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Fq 'compileSdk = 35' app/build.gradle.kts
+          grep -Fq 'versionCode = 101' app/build.gradle.kts
+          grep -Fq 'versionName = "1.0.1"' app/build.gradle.kts
+          grep -Fq 'android.permission.BLUETOOTH_SCAN' app/src/main/AndroidManifest.xml
+          grep -Fq 'android.permission.BLUETOOTH_CONNECT' app/src/main/AndroidManifest.xml
+          grep -Fq 'android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE' app/src/main/AndroidManifest.xml
+          grep -Fq 'android:name=".PodPilotService"' app/src/main/AndroidManifest.xml
+          gradle --version
+
+      - name: Run tests, lint and build release APK
+        working-directory: ${{ steps.project.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Maven Central may temporarily answer HTTP 429 (rate limit).
+          # Retry the Gradle build with increasing delays and retain Gradle's cache.
+          MAX_ATTEMPTS=5
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            echo "===== PodPilot Gradle build: attempt $attempt/$MAX_ATTEMPTS ====="
+            if gradle --no-daemon --max-workers=2 --stacktrace \
+              clean \
+              :app:testDebugUnitTest \
+              :app:lintRelease \
+              :app:assembleRelease; then
+              echo "Gradle build succeeded on attempt $attempt."
+              exit 0
+            fi
+
+            if [[ "$attempt" -lt "$MAX_ATTEMPTS" ]]; then
+              delay=$((attempt * 30))
+              echo "::warning::Gradle build failed. Retrying in ${delay}s (possible Maven Central HTTP 429 rate limit)."
+              sleep "$delay"
+            fi
+          done
+
+          echo "::error::Gradle build failed after $MAX_ATTEMPTS attempts. Review the first actual compiler or dependency error above."
+          exit 1
+
+      - name: Verify APK and prepare release assets
+        id: release
+        working-directory: ${{ steps.project.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          if [[ -z "$APK" || ! -s "$APK" ]]; then
+            echo "::error::Gradle completed without producing a non-empty release APK."
+            exit 1
+          fi
+
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VERSION="$GITHUB_REF_NAME"
+          else
+            VERSION="v1.0.1-manual-${GITHUB_RUN_NUMBER}"
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/release-files"
+          cp "$APK" "$GITHUB_WORKSPACE/release-files/PodPilot-${VERSION}.apk"
+          cp "$GITHUB_WORKSPACE/PodPilot-v1.0.1-source.zip" \
+            "$GITHUB_WORKSPACE/release-files/PodPilot-v1.0.1-source.zip"
+
+          (
+            cd "$GITHUB_WORKSPACE/release-files"
+            sha256sum "PodPilot-${VERSION}.apk" > "PodPilot-${VERSION}-SHA256SUMS.txt"
+          )
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # Persist the freshly unpacked project only after the Android build succeeds.
+      - name: Commit rebuilt project files to main
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- . ':!release-files'
+          if git diff --cached --quiet; then
+            echo "No repository changes to commit."
+          else
+            git commit -m "Rebuild PodPilot project from v1.0.1 source ZIP"
+            git push origin HEAD:main
+          fi
+
+      - name: Upload APK and source archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: PodPilot-${{ steps.release.outputs.version }}
+          path: release-files/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: PodPilot ${{ steps.release.outputs.version }}
+          generate_release_notes: true
+          files: |
+            release-files/PodPilot-${{ steps.release.outputs.version }}.apk
+            release-files/PodPilot-v1.0.1-source.zip
+            release-files/PodPilot-${{ steps.release.outputs.version }}-SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
