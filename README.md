@@ -3,7 +3,9 @@
 **An independent Android companion for Apple AirPods**  
 **Version:** 1.0.0 · **Status:** Device-test candidate · **Application ID:** `app.podpilot.android`
 
-![PodPilot app icon](assets/podpilot-icon-master.png)
+<p align="center">
+  <img src="assets/podpilot-icon-master.png" alt="PodPilot app icon" width="160" />
+</p>
 
 PodPilot is an Android companion project focused on AirPods discovery, battery and wear-state reporting, and—where the phone's Bluetooth stack permits it—Apple Accessory Protocol (AAP) controls.
 
@@ -35,6 +37,8 @@ Some AirPods broadcasts expose battery values only in coarse steps. A missing or
 - **Android:** minimum SDK 26 (Android 8.0) for app installation. AAP control support depends on the Android/OEM Bluetooth stack; the app's runtime control path is intended for compatible newer Android builds.
 - **Target hardware:** Samsung Galaxy S23 + AirPods 5.
 - **Root:** not required.
+- **Notifications:** Android 13+ notification permission is requested; PodPilot can show a notification when AirPods are detected during an active scan.
+- **Background limits:** v1.0 does not yet run its BLE scan or AAP control connection in a dedicated foreground service. Leaving the screen or closing the app can stop scanning/connection handling. Android and Samsung battery management also prevent any app from guaranteeing uninterrupted background execution.
 - **Bluetooth audio:** pair the AirPods through Android Bluetooth settings as usual. PodPilot is a companion controller, not an audio player or Bluetooth replacement.
 
 Apple's AAP control channel is proprietary and its Android access is not uniformly exposed by all manufacturers. PodPilot probes the available Android Bluetooth APIs and uses a compatibility fallback. Samsung firmware/One UI versions may behave differently. If the app reports that the AAP channel cannot be opened, battery/discovery features may still work while ANC and setting controls remain unavailable.
