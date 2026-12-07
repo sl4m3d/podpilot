@@ -1,0 +1,93 @@
+name: Build PodPilot and publish APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Unpack, test, build and release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 35 build tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Choose release version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VERSION="$GITHUB_REF_NAME"
+          else
+            VERSION="v1.0.0"
+          fi
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Unpack the source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_ZIP="release-source/PodPilot-v1.0.0-source.zip"
+          test -f "$SOURCE_ZIP"
+          mkdir -p "$RUNNER_TEMP/podpilot-unpacked"
+          unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/podpilot-unpacked"
+          test -f "$RUNNER_TEMP/podpilot-unpacked/settings.gradle.kts"
+          test -f "$RUNNER_TEMP/podpilot-unpacked/app/src/main/AndroidManifest.xml"
+
+      - name: Run unit tests, Android lint and build release APK
+        run: |
+          gradle -p "$RUNNER_TEMP/podpilot-unpacked" \
+            :app:testDebugUnitTest \
+            :app:lintRelease \
+            :app:assembleRelease
+
+      - name: Stage release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          cp "$RUNNER_TEMP/podpilot-unpacked/app/build/outputs/apk/release/app-release.apk" \
+            "release-files/PodPilot-${RELEASE_VERSION}.apk"
+          cp "release-source/PodPilot-v1.0.0-source.zip" \
+            "release-files/PodPilot-${RELEASE_VERSION}-source.zip"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PodPilot-${{ env.RELEASE_VERSION }}
+          path: release-files/*
+          if-no-files-found: error
+
+      - name: Create GitHub Release and attach APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_VERSION }}
+          name: PodPilot ${{ env.RELEASE_VERSION }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: |
+            release-files/PodPilot-${{ env.RELEASE_VERSION }}.apk
+            release-files/PodPilot-${{ env.RELEASE_VERSION }}-source.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
